@@ -5,6 +5,7 @@ use crate::{
     uax29,
 };
 
+mod ascii_fold;
 mod filters;
 pub mod stemming_cache;
 mod stopwords;
@@ -31,6 +32,19 @@ impl AnalysisOptions {
             return false; // stopword removal requires case insensitivity
         }
         true
+    }
+}
+
+#[doc(hidden)]
+pub mod __bench {
+    use std::hint::black_box;
+
+    pub fn ascii_fold(input: &str, output: &mut String) -> bool {
+        black_box(super::filters::ascii_fold(input, output))
+    }
+
+    pub fn ascii_fold_lower(input: &str, output: &mut String) -> bool {
+        black_box(super::filters::ascii_fold_lower(input, output))
     }
 }
 
@@ -245,16 +259,10 @@ impl Analyzer {
                 // ASCII folding
                 // Note: Not needed if token is already ASCII
                 if self.options.ascii_folding && !props.is_ascii() {
-                    token_text.ascii_fold_in_place(buffer_b);
-
-                    // ASCII folding can produce uppercase ASCII characters,
-                    // so we'll lowercase again if case folding is enabled.
-                    if !self.options.case_sensitive {
-                        let is_ascii = token_text.as_str().is_ascii();
-                        token_text.lowercase_in_place(
-                            is_ascii,
-                            is_ascii && !token_text.as_str().bytes().any(|b| b.is_ascii_uppercase()),
-                        );
+                    if self.options.case_sensitive {
+                        token_text.ascii_fold_in_place(buffer_b, false);
+                    } else {
+                        token_text.ascii_fold_in_place(buffer_b, true);
                     }
                 }
 
@@ -340,7 +348,7 @@ impl InputRefOrBuffered<'_, '_> {
         }
     }
 
-    fn ascii_fold_in_place(&mut self, scratch: &mut String) {
+    fn ascii_fold_in_place(&mut self, scratch: &mut String, fold_lowercase: bool) {
         match self {
             Self::InputRef {
                 input,
@@ -350,16 +358,28 @@ impl InputRefOrBuffered<'_, '_> {
                     buffer_if_needed.is_empty(),
                     "buffer must be empty when passed in for potential reuse"
                 );
-                filters::ascii_fold(input, buffer_if_needed);
-                self.transition_to_buffered();
+                let changed = if fold_lowercase {
+                    filters::ascii_fold_lower(input, buffer_if_needed)
+                } else {
+                    filters::ascii_fold(input, buffer_if_needed)
+                };
+                if changed {
+                    self.transition_to_buffered();
+                }
             }
             Self::Buffered(s) => {
                 debug_assert!(
                     scratch.is_empty(),
                     "scratch buffer must be empty when passed in for potential reuse"
                 );
-                filters::ascii_fold(s, scratch);
-                std::mem::swap(*s, scratch);
+                let changed = if fold_lowercase {
+                    filters::ascii_fold_lower(s, scratch)
+                } else {
+                    filters::ascii_fold(s, scratch)
+                };
+                if changed {
+                    std::mem::swap(*s, scratch);
+                }
                 scratch.clear();
             }
         }
